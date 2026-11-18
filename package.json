@@ -1,0 +1,128 @@
+{
+	"name": "sbox-csx",
+	"displayName": "s&box Scripts (csx)",
+	"description": "Language support for s&box .csx script files: diagnostics, completion, hover and navigation from the engine's own script compiler (Breen).",
+	"version": "0.1.0",
+	"publisher": "braxen",
+	"private": true,
+	"engines": {
+		"vscode": "^1.90.0"
+	},
+	"categories": [
+		"Programming Languages",
+		"Snippets"
+	],
+	"keywords": [
+		"s&box",
+		"sbox",
+		"csx",
+		"breen",
+		"scripting"
+	],
+	"main": "./dist/extension.js",
+	"activationEvents": [
+		"workspaceContains:**/*.csx"
+	],
+	"contributes": {
+		"languages": [
+			{
+				"id": "sbox-csx",
+				"aliases": [
+					"s&box Script",
+					"Breen",
+					"csx"
+				],
+				"extensions": [
+					".csx"
+				],
+				"configuration": "./language-configuration.json"
+			}
+		],
+		"grammars": [
+			{
+				"language": "sbox-csx",
+				"scopeName": "source.sbox-csx",
+				"path": "./syntaxes/sbox-csx.tmLanguage.json"
+			}
+		],
+		"snippets": [
+			{
+				"language": "sbox-csx",
+				"path": "./snippets/sbox-csx.json"
+			}
+		],
+		"configurationDefaults": {
+			"files.associations": {
+				"*.csx": "sbox-csx"
+			},
+			"[sbox-csx]": {
+				"editor.insertSpaces": false,
+				"editor.wordBasedSuggestions": "off"
+			}
+		},
+		"configuration": {
+			"title": "s&box Scripts (csx)",
+			"properties": {
+				"sboxCsx.sboxPath": {
+					"type": "string",
+					"default": "",
+					"scope": "machine-overridable",
+					"markdownDescription": "Folder of the s&box install to take the script compiler and engine API from, for example `C:\\Program Files (x86)\\Steam\\steamapps\\common\\sbox`. Leave empty to detect it: the `FACEPUNCH_ENGINE` environment variable (the install s&box last ran from), then the project's generated `.csproj` files, then Steam."
+				},
+				"sboxCsx.dotnetPath": {
+					"type": "string",
+					"default": "dotnet",
+					"scope": "machine-overridable",
+					"markdownDescription": "The `dotnet` executable used to run the language server. A .NET 10 runtime is required."
+				},
+				"sboxCsx.warnUnresolvedNames": {
+					"type": "boolean",
+					"default": true,
+					"markdownDescription": "Warn about names that nothing defines. Breen reads an unknown name as an external input, which only exists for scripts run from code with `CreateScript(...).With(...)`. Turn this off if your `.csx` files are run that way."
+				},
+				"sboxCsx.trace.server": {
+					"type": "string",
+					"enum": [
+						"off",
+						"messages",
+						"verbose"
+					],
+					"default": "off",
+					"description": "Trace the communication between VS Code and the language server."
+				}
+			}
+		},
+		"commands": [
+			{
+				"command": "sboxCsx.restartServer",
+				"title": "Restart Language Server",
+				"category": "s&box csx"
+			},
+			{
+				"command": "sboxCsx.selectSboxPath",
+				"title": "Select s&box Install Folder",
+				"category": "s&box csx"
+			}
+		]
+	},
+	"scripts": {
+		"build:server": "dotnet publish server/SboxCsx.LanguageServer.csproj -c Release -o server-bin --nologo -v q",
+		"build:client": "esbuild src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=dist/extension.js --sourcemap",
+		"build": "npm run build:server && npm run build:client",
+		"watch": "npm run build:client -- --watch",
+		"typecheck": "tsc --noEmit",
+		"test": "node test/lsp-smoke.mjs",
+		"vscode:prepublish": "npm run typecheck && npm run build:server && npm run build:client -- --minify",
+		"package": "vsce package"
+	},
+	"dependencies": {
+		"vscode-languageclient": "^9.0.1"
+	},
+	"devDependencies": {
+		"@types/node": "^20.14.0",
+		"@types/vscode": "^1.90.0",
+		"@vscode/vsce": "^3.2.0",
+		"esbuild": "^0.24.0",
+		"typescript": "^5.6.0"
+	}
+}

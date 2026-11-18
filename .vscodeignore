@@ -1,0 +1,10 @@
+**
+!package.json
+!README.md
+!LICENSE
+!language-configuration.json
+!syntaxes/**
+!snippets/**
+!dist/extension.js
+!server-bin/**
+server-bin/**/*.pdb

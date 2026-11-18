@@ -1,0 +1,206 @@
+// End-to-end smoke test: drives the language server over stdio the way VS Code does.
+// Usage: node test/lsp-smoke.mjs <s&box managed dir>   (or set SBOX_MANAGED)
+import { spawn } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import assert from 'node:assert/strict';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const managed = process.argv[2] ?? process.env.SBOX_MANAGED;
+if (!managed) {
+	console.error('Pass the s&box bin/managed directory as an argument or in SBOX_MANAGED.');
+	process.exit(2);
+}
+
+const dll = [join(root, 'server-bin', 'SboxCsx.LanguageServer.dll'), join(root, 'server', 'bin', 'Debug', 'net10.0', 'SboxCsx.LanguageServer.dll')]
+	.find((path) => { try { readFileSync(path); return true; } catch { return false; } });
+const server = spawn('dotnet', [dll, '--managed', managed], { stdio: ['pipe', 'pipe', 'inherit'] });
+
+let buffer = Buffer.alloc(0);
+const pending = new Map();
+const diagnostics = new Map();
+const waiters = [];
+let nextId = 1;
+
+server.stdout.on('data', (chunk) => {
+	buffer = Buffer.concat([buffer, chunk]);
+	while (true) {
+		const headerEnd = buffer.indexOf('\r\n\r\n');
+		if (headerEnd < 0) return;
+		const length = Number(/Content-Length: (\d+)/i.exec(buffer.subarray(0, headerEnd).toString())[1]);
+		if (buffer.length < headerEnd + 4 + length) return;
+		const message = JSON.parse(buffer.subarray(headerEnd + 4, headerEnd + 4 + length).toString());
+		buffer = buffer.subarray(headerEnd + 4 + length);
+		if (message.id !== undefined && pending.has(message.id)) {
+			const { resolve, reject } = pending.get(message.id);
+			pending.delete(message.id);
+			message.error ? reject(new Error(message.error.message)) : resolve(message.result);
+		} else if (message.method === 'textDocument/publishDiagnostics') {
+			diagnostics.set(message.params.uri, message.params.diagnostics);
+			waiters.splice(0).forEach((wake) => wake());
+		} else if (message.method === 'window/logMessage') {
+			console.log(`  [server] ${message.params.message}`);
+		}
+	}
+});
+
+function send(message) {
+	const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }));
+	server.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
+	server.stdin.write(body);
+}
+const request = (method, params) => new Promise((resolve, reject) => {
+	const id = nextId++;
+	pending.set(id, { resolve, reject });
+	send({ id, method, params });
+});
+const notify = (method, params) => send({ method, params });
+
+async function diagnosticsFor(uri, predicate, what) {
+	const deadline = Date.now() + 30000;
+	while (!(diagnostics.has(uri) && predicate(diagnostics.get(uri)))) {
+		if (Date.now() > deadline) throw new Error(`Timed out waiting for ${what}; last: ${JSON.stringify(diagnostics.get(uri))}`);
+		await new Promise((wake) => { waiters.push(wake); setTimeout(wake, 500); });
+	}
+	return diagnostics.get(uri);
+}
+
+/** Opens a document whose text contains a single "|" caret marker; returns its URI and caret position. */
+function open(name, marked, version = 1) {
+	const uri = pathToFileURL(join(root, 'test-fixtures', 'scripts', name)).href;
+	const offset = marked.indexOf('|');
+	const text = offset < 0 ? marked : marked.slice(0, offset) + marked.slice(offset + 1);
+	const before = text.slice(0, Math.max(0, offset)).split('\n');
+	const position = { line: before.length - 1, character: before[before.length - 1].length };
+	if (version === 1) notify('textDocument/didOpen', { textDocument: { uri, languageId: 'sbox-csx', version, text } });
+	else notify('textDocument/didChange', { textDocument: { uri, version }, contentChanges: [{ text }] });
+	return { uri, position, textDocument: { uri } };
+}
+
+try {
+	const workspace = pathToFileURL(join(root, 'test-fixtures')).href;
+	const init = await request('initialize', { processId: process.pid, rootUri: workspace, workspaceFolders: [{ uri: workspace, name: 'fixtures' }], capabilities: {} });
+	assert.ok(init.capabilities.completionProvider, 'completion capability');
+	notify('initialized', {});
+
+	// Member completion on an engine type, inside a component declared in a script.
+	let doc = open('scratch.csx', 'public class Scratch : Component\n{\n\tprotected override void OnUpdate()\n\t{\n\t\tvar p = WorldPosition;\n\t\tp.Nor|\n\t}\n}\n');
+	let completion = await request('textDocument/completion', doc);
+	let labels = completion.items.map((item) => item.label);
+	console.log('member completion:', labels.join(', '));
+	assert.ok(labels.includes('Normal'), 'Vector3.Normal is suggested');
+	assert.equal(completion.items.find((item) => item.label === 'Normal').textEdit.newText, 'Normal');
+
+	// Members used without "this." inside a component: a bare name, a receiver that is also a type name,
+	// parameter help and hover.
+	const inComponent = (body) => `public class Scratch : Component\n{\n\tprotected override void OnUpdate()\n\t{\n${body}\n\t}\n}\n`;
+	doc = open('scratch.csx', inComponent('\t\tWorldPos|'), 2);
+	completion = await request('textDocument/completion', doc);
+	labels = completion.items.map((item) => item.label);
+	console.log('implicit-this completion:', labels.slice(0, 6).join(', '));
+	assert.equal(labels[0], 'WorldPosition', 'inherited member is suggested first for a bare name');
+	assert.deepEqual(completion.items[0].textEdit.range, { start: { line: 4, character: 2 }, end: { line: 4, character: 10 } });
+
+	doc = open('scratch.csx', inComponent('\t\tGameObject.Na|;\n\t\tvar after = 1;'), 2);
+	completion = await request('textDocument/completion', doc);
+	labels = completion.items.map((item) => item.label);
+	console.log('property-over-type completion:', labels.join(', '));
+	assert.ok(labels.includes('Name'), 'GameObject.Name resolves through the component property');
+	assert.deepEqual(completion.items.find((item) => item.label === 'Name').textEdit.range, { start: { line: 4, character: 13 }, end: { line: 4, character: 15 } });
+
+	doc = open('scratch.csx', inComponent('\t\tDestroyGameObject(|);'), 2);
+	let implicitSignature = await request('textDocument/signatureHelp', doc);
+	assert.match(implicitSignature.signatures[0].label, /DestroyGameObject\(\)/);
+
+	doc = open('scratch.csx', inComponent('\t\tWorldRot|ation *= Rotation.FromYaw( Time.Delta );'), 2);
+	let implicitHover = await request('textDocument/hover', doc);
+	console.log('implicit-this hover:', JSON.stringify(implicitHover.contents.value));
+	assert.match(implicitHover.contents.value, /Rotation WorldRotation/);
+	assert.deepEqual(implicitHover.range, { start: { line: 4, character: 2 }, end: { line: 4, character: 15 } });
+
+	// A dangling "value." with more code on the following line still completes members.
+	doc = open('scratch.csx', 'var p = Vector3.Up;\np.|\nvar g = 1;\n', 2);
+	completion = await request('textDocument/completion', doc);
+	labels = completion.items.map((item) => item.label);
+	assert.ok(labels.includes('Normal') && !labels.includes('GameObject'), 'dangling member access lists members, not types');
+
+	// Type completion, with documentation from the engine.
+	doc = open('scratch.csx', 'var x = new GameOb|', 2);
+	completion = await request('textDocument/completion', doc);
+	const gameObject = completion.items.find((item) => item.label === 'GameObject');
+	console.log('type completion:', completion.items.map((item) => item.label).join(', '));
+	assert.ok(gameObject, 'GameObject is suggested');
+	assert.match(gameObject.documentation.value, /scene/i);
+	assert.ok(!/<[a-z]/i.test(gameObject.documentation.value), 'documentation has no HTML tags');
+
+	// Hover and signature help.
+	doc = open('scratch.csx', 'var r = Rotation.FromYaw( 1|0 );', 3);
+	const signature = await request('textDocument/signatureHelp', doc);
+	console.log('signature:', signature.signatures.map((entry) => entry.label).join(' | '));
+	assert.match(signature.signatures[0].label, /FromYaw\(float yaw\)/);
+	assert.equal(signature.activeParameter, 0);
+
+	doc = open('scratch.csx', 'var r = Rotation.From|Yaw( 10 );', 4);
+	const hover = await request('textDocument/hover', doc);
+	console.log('hover:', JSON.stringify(hover.contents.value));
+	assert.match(hover.contents.value, /FromYaw/);
+
+	// A function declared in another file resolves, and go-to-definition finds it there.
+	doc = open('scratch.csx', 'var limit = GetRound|Limit();\nLog.Info( limit );\n', 5);
+	const definition = await request('textDocument/definition', doc);
+	console.log('definition:', JSON.stringify(definition));
+	assert.equal(definition.length, 1);
+	assert.match(definition[0].uri, /rules\.csx$/);
+	assert.deepEqual(definition[0].range.start, { line: 0, character: 4 });
+	// The server only reports a file once it has something to say, so a clean file stays silent.
+	await new Promise((wake) => setTimeout(wake, 1500));
+	assert.deepEqual(diagnostics.get(doc.uri) ?? [], [], 'a clean file has no diagnostics');
+	let found;
+
+	// Real compile errors come from Breen with its own codes.
+	doc = open('scratch.csx', 'var v = Vector3.Nope;\n', 6);
+	found = await diagnosticsFor(doc.uri, (list) => list.some((entry) => entry.code === 'SCR_BIND'), 'a binding error');
+	console.log('error:', found[0].message);
+	assert.equal(found[0].severity, 1);
+	assert.deepEqual(found[0].range.start, { line: 0, character: 8 });
+
+	// Syntax errors too.
+	doc = open('scratch.csx', 'int Broken( { return 1 }\n', 7);
+	found = await diagnosticsFor(doc.uri, (list) => list.some((entry) => /^CS\d+/.test(entry.code)), 'a syntax error');
+	console.log('syntax:', found.map((entry) => `${entry.code} ${entry.message}`).join('; '));
+
+	// Unknown names are flagged, since a script file has no inputs.
+	doc = open('scratch.csx', 'Undefined.Call();\n', 8);
+	found = await diagnosticsFor(doc.uri, (list) => list.some((entry) => entry.code === 'unresolved-name'), 'an unresolved name warning');
+	assert.equal(found[0].severity, 2);
+
+	// Outline.
+	doc = open('scratch.csx', 'enum Mode { Idle, Run }\nclass Thing : Component\n{\n\t[Property] public float Speed { get; set; }\n\tint count;\n\tvoid Go( int a ) { }\n}\nint Helper() { return 1; }\nvar top = 3;\n', 9);
+	const symbols = await request('textDocument/documentSymbol', doc);
+	const outline = symbols.map((symbol) => `${symbol.name}[${(symbol.children ?? []).map((child) => child.name).join(',')}]`).join(' ');
+	console.log('outline:', outline);
+	assert.equal(outline, 'Mode[Idle,Run] Thing[Speed,count,Go] Helper[] top[]');
+
+	// Declarations typed in an open file become visible to other files without saving.
+	found = await diagnosticsFor(doc.uri, (list) => list.length === 0, 'the outline document to be clean');
+	const other = pathToFileURL(join(root, 'test-fixtures', 'scripts', 'other.csx')).href;
+	notify('textDocument/didOpen', { textDocument: { uri: other, languageId: 'sbox-csx', version: 1, text: 'var thing = new Thing();\nthing.Speed = Helper();\nMode mode = Mode.Run;\n' } });
+	await new Promise((wake) => setTimeout(wake, 1500));
+	assert.deepEqual(diagnostics.get(other) ?? [], [], 'cross-file use of an unsaved declaration is clean');
+	const cross = await request('textDocument/hover', { textDocument: { uri: other }, position: { line: 1, character: 8 } });
+	console.log('cross-file hover:', JSON.stringify(cross?.contents.value));
+	assert.match(cross.contents.value, /Speed/);
+
+	notify('textDocument/didClose', { textDocument: { uri: other } });
+	notify('textDocument/didClose', { textDocument: { uri: doc.uri } });
+	await request('shutdown', null);
+	notify('exit', null);
+	const code = await new Promise((done) => server.on('exit', done));
+	assert.equal(code, 0, 'clean exit');
+	console.log('\nAll language server checks passed.');
+} catch (error) {
+	console.error('\nFAILED:', error);
+	server.kill();
+	process.exit(1);
+}

@@ -1,0 +1,87 @@
+{
+	"Component": {
+		"prefix": "component",
+		"description": "A component defined in a script file",
+		"body": [
+			"/// <summary>",
+			"/// ${2:What this component does.}",
+			"/// </summary>",
+			"public class ${1:${TM_FILENAME_BASE/(^|[-_ .]+)([a-zA-Z0-9])/${2:/upcase}/g}} : Component",
+			"{",
+			"\tprotected override void OnUpdate()",
+			"\t{",
+			"\t\t$0",
+			"\t}",
+			"}"
+		]
+	},
+	"Property": {
+		"prefix": "prop",
+		"description": "A property shown in the inspector",
+		"body": [
+			"[Property]",
+			"public ${1:float} ${2:Name} { get; set; }${3: = ${4:0};}"
+		]
+	},
+	"OnStart": {
+		"prefix": "onstart",
+		"description": "Called once before the component's first update",
+		"body": [
+			"protected override void OnStart()",
+			"{",
+			"\t$0",
+			"}"
+		]
+	},
+	"OnUpdate": {
+		"prefix": "onupdate",
+		"description": "Called every frame",
+		"body": [
+			"protected override void OnUpdate()",
+			"{",
+			"\t$0",
+			"}"
+		]
+	},
+	"OnFixedUpdate": {
+		"prefix": "onfixedupdate",
+		"description": "Called every fixed timestep",
+		"body": [
+			"protected override void OnFixedUpdate()",
+			"{",
+			"\t$0",
+			"}"
+		]
+	},
+	"Global field": {
+		"prefix": "global",
+		"description": "A value shared by all scripts and kept between runs",
+		"body": [
+			"[Global]",
+			"${1:int} ${2:Name} = ${3:0};"
+		]
+	},
+	"Local field": {
+		"prefix": "local",
+		"description": "A value this script keeps between runs",
+		"body": [
+			"[Local]",
+			"${1:int} ${2:Name} = ${3:0};"
+		]
+	},
+	"Async function": {
+		"prefix": "asyncfn",
+		"description": "A named async function",
+		"body": [
+			"async Task${1:<${2:int}>} ${3:Name}( $4 )",
+			"{",
+			"\t$0",
+			"}"
+		]
+	},
+	"Log": {
+		"prefix": "log",
+		"description": "Write to the console",
+		"body": "Log.Info( ${1:\"$2\"} );"
+	}
+}

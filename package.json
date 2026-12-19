@@ -4,6 +4,7 @@
 	"description": "Language support for s&box .csx script files: diagnostics, completion, hover and navigation from the engine's own script compiler (Breen).",
 	"version": "0.1.0",
 	"publisher": "braxen",
+	"license": "MIT",
 	"private": true,
 	"engines": {
 		"vscode": "^1.90.0"

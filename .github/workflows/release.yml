@@ -37,7 +37,7 @@ jobs:
           fi
           echo "VSIX=sbox-csx-$version.vsix" >> "$GITHUB_ENV"
 
-      - run: npx vsce package --allow-missing-repository --skip-license -o "$VSIX"
+      - run: npx vsce package --allow-missing-repository -o "$VSIX"
 
       - name: GitHub release
         env:

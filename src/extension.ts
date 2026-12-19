@@ -89,7 +89,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
 
 	const runtimeProblem = await checkRuntime(dotnet);
 	if (runtimeProblem) {
-		setStatus(vscode.LanguageStatusSeverity.Error, '.NET 10 not found', runtimeProblem);
+		setStatus(vscode.LanguageStatusSeverity.Error, '.NET 11 not found', runtimeProblem);
 		void vscode.window.showErrorMessage(`s&box csx: ${runtimeProblem}`, 'Get .NET').then((choice) => {
 			if (choice) void vscode.env.openExternal(vscode.Uri.parse('https://dotnet.microsoft.com/download/dotnet/10.0'));
 		});
@@ -254,9 +254,9 @@ async function checkRuntime(dotnet: string): Promise<string | undefined> {
 	try {
 		const { stdout } = await run(dotnet, ['--list-runtimes'], { windowsHide: true });
 		const majors = [...stdout.matchAll(/^Microsoft\.NETCore\.App (\d+)\./gm)].map((match) => Number(match[1]));
-		if (majors.some((major) => major >= 10)) return undefined;
-		return `The language server needs the .NET 10 runtime, but "${dotnet}" only has ${majors.length ? `.NET ${[...new Set(majors)].join(', ')}` : 'no runtimes'} installed.`;
+		if (majors.some((major) => major >= 11)) return undefined;
+		return `The language server needs the .NET 11 runtime, but "${dotnet}" only has ${majors.length ? `.NET ${[...new Set(majors)].join(', ')}` : 'no runtimes'} installed.`;
 	} catch {
-		return `Could not run "${dotnet}". Install the .NET 10 runtime, or set sboxCsx.dotnetPath.`;
+		return `Could not run "${dotnet}". Install the .NET 11 runtime, or set sboxCsx.dotnetPath.`;
 	}
 }

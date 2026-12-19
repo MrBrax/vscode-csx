@@ -73,7 +73,7 @@
 					"type": "string",
 					"default": "dotnet",
 					"scope": "machine-overridable",
-					"markdownDescription": "The `dotnet` executable used to run the language server. A .NET 10 runtime is required."
+					"markdownDescription": "The `dotnet` executable used to run the language server. A .NET 11 runtime is required."
 				},
 				"sboxCsx.warnUnresolvedNames": {
 					"type": "boolean",

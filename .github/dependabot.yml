@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Keeps the workflow actions current. Breen and Roslyn are not here: their versions follow what
+  # s&box ships, which the CI engine job reports.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

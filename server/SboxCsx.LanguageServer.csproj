@@ -2,7 +2,7 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
+    <TargetFramework>net11.0</TargetFramework>
     <AssemblyName>SboxCsx.LanguageServer</AssemblyName>
     <RootNamespace>SboxCsx</RootNamespace>
     <Nullable>enable</Nullable>
@@ -11,10 +11,16 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <!-- Run on whichever .NET 10+ runtime is installed. -->
+    <!-- Run on whichever .NET 11+ runtime is installed. -->
     <RollForward>LatestMajor</RollForward>
     <!-- Started with "dotnet SboxCsx.LanguageServer.dll", so the published output is the same on every platform. -->
     <UseAppHost>false</UseAppHost>
+    <!-- Shipped builds carry no machine paths: sources map to /_/server, and debug info is embedded (no .pdb to ship). -->
+    <PathMap>$(MSBuildProjectDirectory)=/_/server</PathMap>
+    <DebugType>embedded</DebugType>
+    <!-- The versions the current s&box ships. CI overrides them with the ones sbox-public uses, to catch API changes early. -->
+    <BreenVersion Condition="'$(BreenVersion)' == ''">1.0.16</BreenVersion>
+    <RoslynVersion Condition="'$(RoslynVersion)' == ''">5.12.0</RoslynVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,7 +28,9 @@
       Compile against Breen, but never ship it: at runtime Breen.dll (and Roslyn) are loaded from the
       user's s&box install so the language server always matches the engine's own script compiler.
     -->
-    <PackageReference Include="Facepunch.Breen" Version="1.0.0-rc.45" ExcludeAssets="runtime" />
+    <PackageReference Include="Facepunch.Breen" Version="$(BreenVersion)" ExcludeAssets="runtime" />
+    <!-- Breen no longer declares its Roslyn dependency; s&box ships its own Roslyn, loaded the same way. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="$(RoslynVersion)" ExcludeAssets="runtime;build;analyzers" />
   </ItemGroup>
 
 </Project>

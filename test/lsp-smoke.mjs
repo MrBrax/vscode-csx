@@ -13,7 +13,7 @@ if (!managed) {
 	process.exit(2);
 }
 
-const dll = [join(root, 'server-bin', 'SboxCsx.LanguageServer.dll'), join(root, 'server', 'bin', 'Debug', 'net10.0', 'SboxCsx.LanguageServer.dll')]
+const dll = [join(root, 'server-bin', 'SboxCsx.LanguageServer.dll'), join(root, 'server', 'bin', 'Debug', 'net11.0', 'SboxCsx.LanguageServer.dll')]
 	.find((path) => { try { readFileSync(path); return true; } catch { return false; } });
 const server = spawn('dotnet', [dll, '--managed', managed], { stdio: ['pipe', 'pipe', 'inherit'] });
 

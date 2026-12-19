@@ -27,8 +27,8 @@ would produce, restricted to the API that scripts are actually allowed to use.
 - **An s&box build with script file support.** The extension reads `bin/managed/Breen.dll` from the
   install. Builds from before script files existed ship an older Breen; with those you get colouring
   and a message saying so.
-- **The .NET 10 runtime**, to run the language server (`dotnet --list-runtimes` should list
-  `Microsoft.NETCore.App 10.x`).
+- **The .NET 11 runtime**, to run the language server (`dotnet --list-runtimes` should list
+  `Microsoft.NETCore.App 11.x`).
 
 ## Finding s&box
 
@@ -96,6 +96,25 @@ node test/lsp-smoke.mjs "<s&box>/bin/managed"
 # The extension inside an isolated VS Code instance:
 node test/vscode/run.mjs "<path to Code executable>" "<s&box install folder>"
 ```
+
+Instead of an install, the tests can use an engine built from [sbox-public](https://github.com/Facepunch/sbox-public).
+Only the managed assemblies the server loads are needed, which takes about a minute:
+
+```sh
+pwsh scripts/build-engine.ps1 -Source ../sbox-public
+node test/lsp-smoke.mjs ../sbox-public/game/bin/managed
+```
+
+CI does this on every push and once a day against the newest sbox-public `master`. When a daily run
+fails, it opens (or comments on) an issue labelled `engine-break`. It also warns when sbox-public
+moves to a newer Breen or Roslyn than `server/SboxCsx.LanguageServer.csproj` is built against, and
+checks that the server still compiles against them.
+
+### Releasing
+
+Bump `version` in `package.json`, commit, then push a matching tag (`git tag v0.2.0 && git push --tags`).
+The release workflow runs CI, attaches the `.vsix` to a GitHub release, and publishes to the VS Code
+Marketplace and Open VSX when the `VSCE_PAT` and `OVSX_PAT` repository secrets are set.
 
 The server also has a command-line probe that analyzes a file or folder and prints what Breen
 reports. `/*?*/` in a file marks a caret to query for completions, symbol and signature:

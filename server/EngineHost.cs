@@ -11,7 +11,6 @@ namespace SboxCsx;
 internal sealed class EngineHost
 {
 	private const BindingFlags Any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static;
-	private const int InstructionLimit = 10_000_000;
 
 	private readonly IResolver _resolver;
 	private readonly ScriptSystemOptions _options;
@@ -50,7 +49,12 @@ internal sealed class EngineHost
 
 		// Mirrors Game.InitTypeLibrary in the engine.
 		var libraryType = reflection.GetType( "Sandbox.Internal.TypeLibrary", true )!;
-		var library = Activator.CreateInstance( libraryType, true )!;
+		// The constructor has gained optional parameters over time (onDemandBaseType); take the defaults.
+		var constructor = libraryType.GetConstructors( Any & ~BindingFlags.Static )
+			.Where( ctor => ctor.GetParameters().All( parameter => parameter.IsOptional ) )
+			.MinBy( ctor => ctor.GetParameters().Length )
+			?? throw new MissingMethodException( "TypeLibrary constructor without required parameters" );
+		var library = constructor.Invoke( constructor.GetParameters().Select( parameter => parameter.DefaultValue ).ToArray() );
 		var addAssembly = libraryType.GetMethod( "AddAssembly", Any, [typeof( Assembly ), typeof( bool )] )
 			?? throw new MissingMethodException( "TypeLibrary.AddAssembly" );
 
@@ -70,8 +74,10 @@ internal sealed class EngineHost
 
 		libraryType.GetMethod( "AddIntrinsicTypes", Any )!.Invoke( library, null );
 
-		foreach ( var name in new[] { "Sandbox.System", "Sandbox.Filesystem", "Sandbox.Reflection", "Sandbox.Engine", "Facepunch.ActionGraphs" } )
+		foreach ( var name in new[] { "Sandbox.System", "Sandbox.Filesystem", "Sandbox.Reflection", "Sandbox.Engine", "Facepunch.ActionGraphs", "Sandbox.Mounting" } )
 		{
+			// Sandbox.Mounting only exists in newer builds.
+			if ( name == "Sandbox.Mounting" && !File.Exists( Path.Combine( managedDirectory, name + ".dll" ) ) ) continue;
 			AddAssembly( () => Load( managedDirectory, name ), false, name );
 		}
 
@@ -103,19 +109,38 @@ internal sealed class EngineHost
 		_resolver = (IResolver)Activator.CreateInstance( resolverType, Any, null, [library], null )!;
 
 		// Mirrors the engine's ScriptSystem constructor.
+		var listedEnums = StaticPredicate<Type>( engine, "Sandbox.ScriptFrameworkApi", "RequiresListedEnumFields" );
+		var denied = StaticPredicate<MemberInfo>( engine, "Sandbox.TypeLibraryScriptResolver", "IsDenied" );
 		_options = new ScriptSystemOptions
 		{
 			Resolver = _resolver,
+			DefaultNamespaces = ["Sandbox"],
+			RequireListedEnumFields = listedEnums,
+			PrimitiveMemberFilter = denied is null ? null : member => !denied( member ),
 			CacheCapacity = 256,
 			GlobalStaticTypes = Types( engine.GetType( "Sandbox.Internal.GlobalGameNamespace" ) ),
 			ExtensionTypes = Types( system.GetType( "Sandbox.SandboxSystemExtensions" ), typeof( Enumerable ),
-				system.GetType( "MathX" ) ?? system.GetType( "Sandbox.MathX" ), engine.GetType( "Sandbox.SandboxGameExtensions" ) )
+				system.GetType( "MathX" ) ?? system.GetType( "Sandbox.MathX" ), engine.GetType( "Sandbox.SandboxGameExtensions" ),
+				typeof( CollectionExtensions ), typeof( MemoryExtensions ),
+				typeof( System.Net.Http.Json.HttpContentJsonExtensions ), typeof( System.Text.Json.JsonSerializer ) )
 		};
 
 		(_runtime, _module) = CreateModule();
 	}
 
 	private static Type[] Types( params Type?[] types ) => types.Where( type => type is not null ).ToArray()!;
+
+	/// <summary>An internal static <c>bool Name(T)</c> on an engine type, or null when this build has none.</summary>
+	private Func<T, bool>? StaticPredicate<T>( Assembly assembly, string typeName, string methodName )
+	{
+		var method = assembly.GetType( typeName )?.GetMethod( methodName, Any, [typeof( T )] );
+		if ( method is null || method.ReturnType != typeof( bool ) )
+		{
+			Warnings.Add( $"{typeName}.{methodName} not found; scripts may see members the game hides." );
+			return null;
+		}
+		return method.CreateDelegate<Func<T, bool>>();
+	}
 
 	private static Assembly Load( string managedDirectory, string name ) =>
 		System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromAssemblyPath( Path.Combine( managedDirectory, name + ".dll" ) );
@@ -131,7 +156,7 @@ internal sealed class EngineHost
 		var runtime = new ScriptSystem( _options );
 		runtime.SetStore( "global", new ScriptStore() );
 		// Each module gets its own adapter assembly so retired generations never collide.
-		var module = new ScriptModule( runtime, InstructionLimit, adapterAssemblyName: $"SboxCsx.Scripts.{_moduleCounter++}" );
+		var module = new ScriptModule( runtime, adapterAssemblyName: $"SboxCsx.Scripts.{_moduleCounter++}" );
 		module.SetStartupStore( "local", new ScriptStore() );
 		return (runtime, module);
 	}

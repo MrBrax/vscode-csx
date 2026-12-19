@@ -1,0 +1,129 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+  # Daily: test against the newest s&box source, to hear about engine changes before users do.
+  schedule:
+    - cron: '17 6 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      # Runs vscode:prepublish: typecheck, server publish, minified client bundle.
+      - run: npx vsce package --allow-missing-repository --skip-license -o sbox-csx.vsix
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix
+          path: sbox-csx.vsix
+
+  resolve:
+    name: Find s&box source
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      tested: ${{ steps.seen.outputs.cache-hit }}
+    steps:
+      - id: head
+        run: echo "sha=$(git ls-remote https://github.com/Facepunch/sbox-public.git refs/heads/master | cut -f1)" >> "$GITHUB_OUTPUT"
+      # A marker saved after a pass, so a daily run with nothing new on either side does nothing.
+      - id: seen
+        uses: actions/cache/restore@v4
+        with:
+          path: .engine-tested
+          key: engine-tested-${{ steps.head.outputs.sha }}-${{ github.sha }}
+          lookup-only: true
+
+  engine:
+    name: Test against s&box source
+    needs: resolve
+    if: github.event_name != 'schedule' || needs.resolve.outputs.tested != 'true'
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      issues: write
+    env:
+      SBOX_SHA: ${{ needs.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: Facepunch/sbox-public
+          ref: ${{ needs.resolve.outputs.sha }}
+          path: sbox-public
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 11.0.x
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: nuget-${{ runner.os }}-${{ hashFiles('sbox-public/engine/**/*.csproj', 'sbox-public/engine/*.props', 'server/*.csproj') }}
+          restore-keys: nuget-${{ runner.os }}-
+
+      - name: Build the engine's managed assemblies
+        id: sbox
+        shell: pwsh
+        run: ./scripts/build-engine.ps1 -Source sbox-public
+
+      # What users run: the server as it ships, against the engine as it now is.
+      - name: Build the language server
+        run: dotnet publish server/SboxCsx.LanguageServer.csproj -c Release -o server-bin --nologo
+      - name: Language server smoke test
+        run: node test/lsp-smoke.mjs "${{ steps.sbox.outputs.managed }}"
+
+      # What the next release will need: the server compiled against the engine's own Breen and Roslyn.
+      - name: Compile against the engine's packages
+        shell: pwsh
+        run: |
+          $server = 'server/SboxCsx.LanguageServer.csproj'
+          $pinned = @{ Breen = (dotnet msbuild $server -getProperty:BreenVersion).Trim(); Roslyn = (dotnet msbuild $server -getProperty:RoslynVersion).Trim() }
+          $engine = @{ Breen = '${{ steps.sbox.outputs.breen }}'; Roslyn = '${{ steps.sbox.outputs.roslyn }}' }
+          foreach ( $name in 'Breen', 'Roslyn' ) {
+            if ( $pinned[$name] -ne $engine[$name] ) {
+              Write-Host "::warning title=$name version changed::s&box source uses $name $($engine[$name]); the server is built against $($pinned[$name]). Update ${name}Version in server/SboxCsx.LanguageServer.csproj once s&box ships it."
+            }
+          }
+          dotnet build server/SboxCsx.LanguageServer.csproj -c Release --nologo "-p:BreenVersion=$($engine.Breen)" "-p:RoslynVersion=$($engine.Roslyn)"
+          if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
+
+      - name: Remember that this pair passed
+        if: success()
+        run: New-Item -ItemType Directory .engine-tested
+      - uses: actions/cache/save@v4
+        if: success()
+        with:
+          path: .engine-tested
+          key: engine-tested-${{ env.SBOX_SHA }}-${{ github.sha }}
+
+      - name: Open or update an issue
+        if: failure() && github.event_name == 'schedule'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          body="The language server failed against s&box source [\`${SBOX_SHA:0:9}\`](https://github.com/Facepunch/sbox-public/commit/$SBOX_SHA). See [the run]($run)."
+          gh label create engine-break --color B60205 --description "s&box changed under the extension" --force
+          existing=$(gh issue list --state open --label engine-break --json number --jq '.[0].number')
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$body"
+          else
+            gh issue create --title "s&box source change breaks the language server" --label engine-break --body "$body"
+          fi

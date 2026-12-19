@@ -30,6 +30,14 @@ would produce, restricted to the API that scripts are actually allowed to use.
 - **The .NET 11 runtime**, to run the language server (`dotnet --list-runtimes` should list
   `Microsoft.NETCore.App 11.x`).
 
+## Installing
+
+1. Download `sbox-csx-<version>.vsix` from the [latest release](https://github.com/MrBrax/vscode-csx/releases/latest).
+2. In VS Code, open the Extensions view, choose **…** › **Install from VSIX...** and pick the file.
+   Or from a terminal: `code --install-extension sbox-csx-<version>.vsix`.
+
+VS Code does not update extensions installed this way: install a newer `.vsix` the same way to update.
+
 ## Finding s&box
 
 In order:

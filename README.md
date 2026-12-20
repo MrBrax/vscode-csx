@@ -113,16 +113,22 @@ pwsh scripts/build-engine.ps1 -Source ../sbox-public
 node test/lsp-smoke.mjs ../sbox-public/game/bin/managed
 ```
 
-CI does this on every push and once a day against the newest sbox-public `master`. When a daily run
-fails, it opens (or comments on) an issue labelled `engine-break`. It also warns when sbox-public
-moves to a newer Breen or Roslyn than `server/SboxCsx.LanguageServer.csproj` is built against, and
-checks that the server still compiles against them.
+CI does this on every push and once a day, against two versions of sbox-public:
+
+- **The latest release tag** (such as `26.12.18`), which is what Steam ships. The extension is built
+  against that tag's Breen and Roslyn, and a failure here blocks releases.
+- **`master`**, as an early warning: the extension as built for the release, run against the upcoming
+  engine, and compiled against its Breen and Roslyn when they change. A failure here blocks nothing.
+
+When a daily run fails it opens, or comments on, an issue labelled `engine-break` (the release) or
+`engine-upcoming` (master). The Breen and Roslyn versions in `server/SboxCsx.LanguageServer.csproj`
+are only defaults for local builds; CI warns when they fall behind the release.
 
 ### Releasing
 
 Bump `version` in `package.json`, commit, then push a matching tag (`git tag v0.2.0 && git push --tags`).
-The release workflow runs CI, attaches the `.vsix` to a GitHub release, and publishes to the VS Code
-Marketplace and Open VSX when the `VSCE_PAT` and `OVSX_PAT` repository secrets are set.
+The release workflow runs CI, attaches the `.vsix` that CI built and tested to a GitHub release, and
+publishes to the VS Code Marketplace and Open VSX when the `VSCE_PAT` and `OVSX_PAT` repository secrets are set.
 
 The server also has a command-line probe that analyzes a file or folder and prints what Breen
 reports. `/*?*/` in a file marks a caret to query for completions, symbol and signature:

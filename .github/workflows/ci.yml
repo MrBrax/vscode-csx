@@ -6,7 +6,7 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
-  # Daily: test against the newest s&box source, to hear about engine changes before users do.
+  # Daily: hear about a new s&box release, or an upcoming change on master, before users do.
   schedule:
     - cron: '17 6 * * *'
 
@@ -14,9 +14,67 @@ permissions:
   contents: read
 
 jobs:
+  resolve:
+    name: Find s&box versions
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.refs.outputs.tag }}
+      breen: ${{ steps.refs.outputs.breen }}
+      roslyn: ${{ steps.refs.outputs.roslyn }}
+      channels: ${{ steps.channels.outputs.channels }}
+    steps:
+      - id: refs
+        run: |
+          set -euo pipefail
+          repo=https://github.com/Facepunch/sbox-public.git
+          # Release builds are tagged by date (26.12.18, 26.12.08a); the newest is what Steam ships.
+          tag=$(git ls-remote --tags --refs "$repo" | awk '{print $2}' | sed 's#refs/tags/##' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+[a-z]*$' | sort -V | tail -1)
+          tag_sha=$(git ls-remote "$repo" "refs/tags/$tag^{}" | cut -f1)
+          [ -n "$tag_sha" ] || tag_sha=$(git ls-remote "$repo" "refs/tags/$tag" | cut -f1)
+          master_sha=$(git ls-remote "$repo" refs/heads/master | cut -f1)
+          package() { curl -fsSL "https://raw.githubusercontent.com/Facepunch/sbox-public/$1/engine/Sandbox.Engine/Sandbox.Engine.csproj" | grep -oP "Include=\"$2\" Version=\"\K[^\"]+"; }
+          breen=$(package "$tag" Facepunch.Breen)
+          roslyn=$(package "$tag" Microsoft.CodeAnalysis.CSharp)
+          [ -n "$tag" ] && [ -n "$tag_sha" ] && [ -n "$master_sha" ] && [ -n "$breen" ] && [ -n "$roslyn" ]
+          echo "s&box $tag ($tag_sha): Breen $breen, Roslyn $roslyn. master: $master_sha"
+          printf '%s\n' "tag=$tag" "tag_sha=$tag_sha" "master_sha=$master_sha" "breen=$breen" "roslyn=$roslyn" >> "$GITHUB_OUTPUT"
+
+      # Markers saved after a pass, so a daily run with nothing new on either side does nothing.
+      - id: release-tested
+        uses: actions/cache/restore@v6
+        with:
+          path: .engine-tested
+          key: engine-tested-release-${{ steps.refs.outputs.tag_sha }}-${{ github.sha }}
+          lookup-only: true
+      - id: master-tested
+        uses: actions/cache/restore@v6
+        with:
+          path: .engine-tested
+          key: engine-tested-master-${{ steps.refs.outputs.master_sha }}-${{ github.sha }}
+          lookup-only: true
+
+      - id: channels
+        env:
+          TAG: ${{ steps.refs.outputs.tag }}
+          TAG_SHA: ${{ steps.refs.outputs.tag_sha }}
+          MASTER_SHA: ${{ steps.refs.outputs.master_sha }}
+          RELEASE_TESTED: ${{ steps.release-tested.outputs.cache-hit }}
+          MASTER_TESTED: ${{ steps.master-tested.outputs.cache-hit }}
+        run: |
+          channels=$(jq -nc --arg ev "${{ github.event_name }}" '
+            [ { channel: "release", ref: env.TAG, sha: env.TAG_SHA, tested: env.RELEASE_TESTED },
+              { channel: "master", ref: "master", sha: env.MASTER_SHA, tested: env.MASTER_TESTED } ]
+            | map(select($ev != "schedule" or .tested != "true") | del(.tested))')
+          echo "channels=$channels" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build and package
+    needs: resolve
     runs-on: ubuntu-latest
+    env:
+      # Built against the Breen and Roslyn of the s&box release players have.
+      BreenVersion: ${{ needs.resolve.outputs.breen }}
+      RoslynVersion: ${{ needs.resolve.outputs.roslyn }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-dotnet@v6
@@ -34,39 +92,26 @@ jobs:
           name: vsix
           path: sbox-csx.vsix
 
-  resolve:
-    name: Find s&box source
-    runs-on: ubuntu-latest
-    outputs:
-      sha: ${{ steps.head.outputs.sha }}
-      tested: ${{ steps.seen.outputs.cache-hit }}
-    steps:
-      - id: head
-        run: echo "sha=$(git ls-remote https://github.com/Facepunch/sbox-public.git refs/heads/master | cut -f1)" >> "$GITHUB_OUTPUT"
-      # A marker saved after a pass, so a daily run with nothing new on either side does nothing.
-      - id: seen
-        uses: actions/cache/restore@v6
-        with:
-          path: .engine-tested
-          key: engine-tested-${{ steps.head.outputs.sha }}-${{ github.sha }}
-          lookup-only: true
-
   engine:
-    name: Test against s&box source
+    name: Test against s&box ${{ matrix.channel == 'release' && needs.resolve.outputs.tag || 'master' }}
     needs: resolve
-    if: github.event_name != 'schedule' || needs.resolve.outputs.tested != 'true'
+    if: needs.resolve.outputs.channels != '[]'
+    # Master is an early warning: it never blocks a build or a release.
+    continue-on-error: ${{ matrix.channel == 'master' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.channels) }}
     runs-on: windows-latest
     permissions:
       contents: read
       issues: write
-    env:
-      SBOX_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
         with:
           repository: Facepunch/sbox-public
-          ref: ${{ needs.resolve.outputs.sha }}
+          ref: ${{ matrix.sha }}
           path: sbox-public
       - uses: actions/setup-dotnet@v6
         with:
@@ -82,26 +127,35 @@ jobs:
         shell: pwsh
         run: ./scripts/build-engine.ps1 -Source sbox-public
 
-      # What users run: the server as it ships, against the engine as it now is.
+      # The server as it ships (built for the current release), against this engine.
       - name: Build the language server
+        env:
+          BreenVersion: ${{ needs.resolve.outputs.breen }}
+          RoslynVersion: ${{ needs.resolve.outputs.roslyn }}
         run: dotnet publish server/SboxCsx.LanguageServer.csproj -c Release -o server-bin --nologo
       - name: Language server smoke test
         run: node test/lsp-smoke.mjs "${{ steps.sbox.outputs.managed }}"
 
-      # What the next release will need: the server compiled against the engine's own Breen and Roslyn.
-      - name: Compile against the engine's packages
+      # When this engine moves to another Breen or Roslyn, the server must still compile against them.
+      - name: Compile against this engine's packages
+        if: steps.sbox.outputs.breen != needs.resolve.outputs.breen || steps.sbox.outputs.roslyn != needs.resolve.outputs.roslyn
+        shell: pwsh
+        run: |
+          Write-Host "::notice title=s&box ${{ matrix.ref }} packages::Breen ${{ steps.sbox.outputs.breen }}, Roslyn ${{ steps.sbox.outputs.roslyn }} (release ${{ needs.resolve.outputs.tag }}: Breen ${{ needs.resolve.outputs.breen }}, Roslyn ${{ needs.resolve.outputs.roslyn }})."
+          dotnet build server/SboxCsx.LanguageServer.csproj -c Release --nologo "-p:BreenVersion=${{ steps.sbox.outputs.breen }}" "-p:RoslynVersion=${{ steps.sbox.outputs.roslyn }}"
+          if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
+
+      # The csproj defaults only serve local builds; say when they fall behind the release.
+      - name: Check local build defaults
+        if: matrix.channel == 'release'
         shell: pwsh
         run: |
           $server = 'server/SboxCsx.LanguageServer.csproj'
-          $pinned = @{ Breen = (dotnet msbuild $server -getProperty:BreenVersion).Trim(); Roslyn = (dotnet msbuild $server -getProperty:RoslynVersion).Trim() }
-          $engine = @{ Breen = '${{ steps.sbox.outputs.breen }}'; Roslyn = '${{ steps.sbox.outputs.roslyn }}' }
-          foreach ( $name in 'Breen', 'Roslyn' ) {
-            if ( $pinned[$name] -ne $engine[$name] ) {
-              Write-Host "::warning title=$name version changed::s&box source uses $name $($engine[$name]); the server is built against $($pinned[$name]). Update ${name}Version in server/SboxCsx.LanguageServer.csproj once s&box ships it."
-            }
+          $breen = (dotnet msbuild $server -getProperty:BreenVersion).Trim()
+          $roslyn = (dotnet msbuild $server -getProperty:RoslynVersion).Trim()
+          if ( $breen -ne '${{ needs.resolve.outputs.breen }}' -or $roslyn -ne '${{ needs.resolve.outputs.roslyn }}' ) {
+            Write-Host "::warning title=Local build defaults are behind::s&box ${{ needs.resolve.outputs.tag }} uses Breen ${{ needs.resolve.outputs.breen }} and Roslyn ${{ needs.resolve.outputs.roslyn }}; server/SboxCsx.LanguageServer.csproj defaults to $breen and $roslyn. CI is unaffected."
           }
-          dotnet build server/SboxCsx.LanguageServer.csproj -c Release --nologo "-p:BreenVersion=$($engine.Breen)" "-p:RoslynVersion=$($engine.Roslyn)"
-          if ( $LASTEXITCODE -ne 0 ) { exit $LASTEXITCODE }
 
       - name: Remember that this pair passed
         if: success()
@@ -110,20 +164,31 @@ jobs:
         if: success()
         with:
           path: .engine-tested
-          key: engine-tested-${{ env.SBOX_SHA }}-${{ github.sha }}
+          key: engine-tested-${{ matrix.channel }}-${{ matrix.sha }}-${{ github.sha }}
 
       - name: Open or update an issue
         if: failure() && github.event_name == 'schedule'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          CHANNEL: ${{ matrix.channel }}
+          REF: ${{ matrix.ref }}
+          SHA: ${{ matrix.sha }}
         run: |
           run="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
-          body="The language server failed against s&box source [\`${SBOX_SHA:0:9}\`](https://github.com/Facepunch/sbox-public/commit/$SBOX_SHA). See [the run]($run)."
-          gh label create engine-break --color B60205 --description "s&box changed under the extension" --force
-          existing=$(gh issue list --state open --label engine-break --json number --jq '.[0].number')
+          if [ "$CHANNEL" = release ]; then
+            label=engine-break; title="s&box $REF breaks the language server"
+            what="the s&box release players have, [\`$REF\`](https://github.com/Facepunch/sbox-public/tree/$REF)"
+          else
+            label=engine-upcoming; title="Upcoming s&box change breaks the language server"
+            what="s&box master at [\`${SHA:0:9}\`](https://github.com/Facepunch/sbox-public/commit/$SHA), not yet released"
+          fi
+          gh label create engine-break --color B60205 --description "The current s&box release broke the extension" --force
+          gh label create engine-upcoming --color FBCA04 --description "Unreleased s&box changes break the extension" --force
+          body="The language server failed against $what. See [the run]($run)."
+          existing=$(gh issue list --state open --label "$label" --json number --jq '.[0].number')
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "$body"
           else
-            gh issue create --title "s&box source change breaks the language server" --label engine-break --body "$body"
+            gh issue create --title "$title" --label "$label" --body "$body"
           fi

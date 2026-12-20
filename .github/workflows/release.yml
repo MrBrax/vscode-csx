@@ -19,9 +19,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 11.0.x
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -37,7 +34,11 @@ jobs:
           fi
           echo "VSIX=sbox-csx-$version.vsix" >> "$GITHUB_ENV"
 
-      - run: npx vsce package -o "$VSIX"
+      # The package CI built and tested, against the Breen of the current s&box release.
+      - uses: actions/download-artifact@v8
+        with:
+          name: vsix
+      - run: mv sbox-csx.vsix "$VSIX"
 
       - name: GitHub release
         env:

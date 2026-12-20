@@ -18,18 +18,18 @@ jobs:
     name: Build and package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
       - run: npm ci
       # Runs vscode:prepublish: typecheck, server publish, minified client bundle.
       - run: npx vsce package -o sbox-csx.vsix
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: vsix
           path: sbox-csx.vsix
@@ -45,7 +45,7 @@ jobs:
         run: echo "sha=$(git ls-remote https://github.com/Facepunch/sbox-public.git refs/heads/master | cut -f1)" >> "$GITHUB_OUTPUT"
       # A marker saved after a pass, so a daily run with nothing new on either side does nothing.
       - id: seen
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .engine-tested
           key: engine-tested-${{ steps.head.outputs.sha }}-${{ github.sha }}
@@ -62,16 +62,16 @@ jobs:
     env:
       SBOX_SHA: ${{ needs.resolve.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
         with:
           repository: Facepunch/sbox-public
           ref: ${{ needs.resolve.outputs.sha }}
           path: sbox-public
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 11.0.x
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/.nuget/packages
           key: nuget-${{ runner.os }}-${{ hashFiles('sbox-public/engine/**/*.csproj', 'sbox-public/engine/*.props', 'server/*.csproj') }}
@@ -106,7 +106,7 @@ jobs:
       - name: Remember that this pair passed
         if: success()
         run: New-Item -ItemType Directory .engine-tested
-      - uses: actions/cache/save@v4
+      - uses: actions/cache/save@v6
         if: success()
         with:
           path: .engine-tested

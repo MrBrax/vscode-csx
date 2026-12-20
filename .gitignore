@@ -4,3 +4,5 @@ server-bin/
 server/bin/
 server/obj/
 *.vsix
+test-fixtures/Code/bin/
+test-fixtures/Code/obj/

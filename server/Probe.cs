@@ -4,16 +4,16 @@ namespace SboxCsx;
 
 /// <summary>
 /// Command-line smoke test: analyzes every .csx under a folder (or one file) and prints the result.
-/// Usage: --managed &lt;dir&gt; --probe &lt;file-or-folder&gt;
+/// Usage: --managed &lt;dir&gt; --probe &lt;file-or-folder&gt; [--assembly &lt;compiled game code.dll&gt;]...
 /// </summary>
 internal static class Probe
 {
 	private const string Marker = "/*?*/";
 
-	public static int Run( string managed, string target )
+	public static int Run( string managed, string target, IReadOnlyList<string> assemblies )
 	{
 		var watch = Stopwatch.StartNew();
-		var host = new EngineHost( managed, [] );
+		var host = new EngineHost( managed, assemblies );
 		Console.WriteLine( $"Breen {host.BreenVersion}, catalog ready in {watch.ElapsedMilliseconds} ms" );
 		foreach ( var warning in host.Warnings ) Console.WriteLine( $"  warning: {warning}" );
 

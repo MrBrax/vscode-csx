@@ -47,7 +47,14 @@ internal sealed partial class LanguageServer
 		public Microsoft.CodeAnalysis.CSharp.Syntax.CompilationUnitSyntax Root => _root ??= SboxCsx.Declarations.ParseTree( Text );
 		public List<Declaration> Declarations => _declarations ??= SboxCsx.Declarations.Parse( Root );
 
-		public EditorAnalysis Analyze( EngineHost host ) => Analysis ??= host.Analyze( Text, Path );
+		/// <summary>Short type names the last analysis found ambiguous, with the engine's message.</summary>
+		public Dictionary<string, string> Ambiguities { get; private set; } = [];
+
+		public EditorAnalysis Analyze( EngineHost host )
+		{
+			if ( Analysis is null ) (Analysis, Ambiguities) = host.AnalyzeWithAmbiguities( Text, Path );
+			return Analysis;
+		}
 
 		/// <summary>The analysis used for editor queries; see <see cref="SboxCsx.Shadow"/>.</summary>
 		public Shadow Queries( EngineHost host ) => Shadow ??= SboxCsx.Shadow.Create( Text, Analyze( host ), Root, source => host.Analyze( source, Path ) );
@@ -588,12 +595,44 @@ internal sealed partial class LanguageServer
 		}
 	}
 
+	/// <summary>Where a name is used on its own, not as the last part of a qualified name or member access.</summary>
+	private static IEnumerable<Microsoft.CodeAnalysis.Text.TextSpan> BareNames( Microsoft.CodeAnalysis.SyntaxNode root, string name ) =>
+		root.DescendantNodes()
+			.OfType<Microsoft.CodeAnalysis.CSharp.Syntax.IdentifierNameSyntax>()
+			.Where( node => node.Identifier.ValueText == name && node.Parent switch
+			{
+				Microsoft.CodeAnalysis.CSharp.Syntax.QualifiedNameSyntax qualified => qualified.Right != node,
+				Microsoft.CodeAnalysis.CSharp.Syntax.MemberAccessExpressionSyntax access => access.Name != node,
+				Microsoft.CodeAnalysis.CSharp.Syntax.AliasQualifiedNameSyntax alias => alias.Name != node,
+				_ => true
+			} )
+			.Select( node => node.Identifier.Span );
+
 	private void PublishDiagnostics( Document document )
 	{
-		var analysis = document.Analyze( _host! );
 		var diagnostics = new JsonArray();
 		var hasError = false;
-		foreach ( var diagnostic in analysis.Diagnostics )
+		EditorAnalysis? analysis = null;
+		try
+		{
+			analysis = document.Analyze( _host! );
+		}
+		catch ( Exception e ) when ( e is not OutOfMemoryException )
+		{
+			// Report it on the file instead of leaving its old diagnostics up and stopping the other files' refresh.
+			Log( $"Could not analyze {document.Path}: {e}" );
+			hasError = true;
+			diagnostics.Add( new JsonObject
+			{
+				["range"] = document.Lines.Range( 0, 0 ),
+				["severity"] = 2,
+				["code"] = "analysis-failed",
+				["source"] = "breen",
+				["message"] = $"This file could not be analyzed, so its errors are not shown: {e.Message}"
+			} );
+		}
+
+		foreach ( var diagnostic in analysis?.Diagnostics ?? [] )
 		{
 			var severity = diagnostic.Severity.ToString() switch { "Error" => 1, "Warning" => 2, _ => 3 };
 			hasError |= severity == 1;
@@ -606,6 +645,24 @@ internal sealed partial class LanguageServer
 				["source"] = "breen",
 				["message"] = diagnostic.Message
 			} );
+		}
+
+		// Names the editor pass found ambiguous are errors where they are written bare. Qualified uses
+		// such as Component.IPressable.Event are fine; see EditorSafeResolver.
+		foreach ( var (name, message) in analysis is null ? [] : document.Ambiguities )
+		{
+			foreach ( var span in BareNames( document.Root, name ) )
+			{
+				hasError = true;
+				diagnostics.Add( new JsonObject
+				{
+					["range"] = document.Lines.Range( span.Start, span.Length ),
+					["severity"] = 1,
+					["code"] = EditorSafeResolver.Ambiguous,
+					["source"] = "breen",
+					["message"] = message
+				} );
+			}
 		}
 
 		if ( !hasError )

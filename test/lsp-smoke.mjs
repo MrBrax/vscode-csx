@@ -1,6 +1,6 @@
 // End-to-end smoke test: drives the language server over stdio the way VS Code does.
 // Usage: node test/lsp-smoke.mjs <s&box managed dir>   (or set SBOX_MANAGED)
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -15,6 +15,13 @@ if (!managed) {
 
 const dll = [join(root, 'server-bin', 'SboxCsx.LanguageServer.dll'), join(root, 'server', 'bin', 'Debug', 'net11.0', 'SboxCsx.LanguageServer.dll')]
 	.find((path) => { try { readFileSync(path); return true; } catch { return false; } });
+// The fixture workspace's compiled game code, which the server loads like a project's own.
+const fixtureBuild = spawnSync('dotnet', ['build', join(root, 'test-fixtures', 'Code', 'Fixtures.Game.csproj'), '--nologo', '-v', 'q'], { stdio: 'inherit' });
+if (fixtureBuild.status !== 0) {
+	console.error('Could not build test-fixtures/Code.');
+	process.exit(2);
+}
+
 const server = spawn('dotnet', [dll, '--managed', managed], { stdio: ['pipe', 'pipe', 'inherit'] });
 
 let buffer = Buffer.alloc(0);
@@ -181,6 +188,23 @@ try {
 	const outline = symbols.map((symbol) => `${symbol.name}[${(symbol.children ?? []).map((child) => child.name).join(',')}]`).join(' ');
 	console.log('outline:', outline);
 	assert.equal(outline, 'Mode[Idle,Run] Thing[Speed,count,Go] Helper[] top[]');
+
+	// A nested type whose short name another loaded type also nests: the engine's Component.IPressable.Event
+	// beside the fixture project's Fireworks.Event. Qualified, it analyzes cleanly instead of failing the whole file.
+	const reachText = 'float ReachFrom( Component.IPressable.Ev|ent touch, Vector3 target )\n{\n\tif ( !touch.Ray.HasValue ) return -1f;\n\treturn touch.Ray.Value.Position.Distance( target );\n}\n';
+	let reach = open('reach.csx', reachText);
+	await new Promise((wake) => setTimeout(wake, 1500));
+	assert.deepEqual(diagnostics.get(reach.uri) ?? [], [], 'IPressable.Event analyzes cleanly beside Fireworks.Event');
+	const nestedHover = await request('textDocument/hover', reach);
+	console.log('nested type hover:', JSON.stringify(nestedHover?.contents.value ?? null));
+	// Bare, the name is genuinely ambiguous: reported where it is written, without failing the analysis.
+	reach = open('reach.csx', reachText.replace('Component.IPressable.Ev|ent', 'Event'), 2);
+	const ambiguous = await diagnosticsFor(reach.uri, (list) => list.some((entry) => entry.code === 'SCR_TYPE_AMBIGUOUS'), 'an error for an ambiguous bare type name');
+	assert.ok(!ambiguous.some((entry) => entry.code === 'analysis-failed'), 'the ambiguity does not stop analysis');
+	const marked = ambiguous.find((entry) => entry.code === 'SCR_TYPE_AMBIGUOUS');
+	assert.deepEqual(marked.range, { start: { line: 0, character: 17 }, end: { line: 0, character: 22 } });
+	console.log('ambiguous type:', marked.message);
+	notify('textDocument/didClose', { textDocument: { uri: reach.uri } });
 
 	// Declarations typed in an open file become visible to other files without saving.
 	found = await diagnosticsFor(doc.uri, (list) => list.length === 0, 'the outline document to be clean');

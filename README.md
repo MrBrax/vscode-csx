@@ -131,6 +131,8 @@ reports. `/*?*/` in a file marks a caret to query for completions, symbol and si
 dotnet server-bin/SboxCsx.LanguageServer.dll --managed "<s&box>/bin/managed" --probe path/to/scripts
 ```
 
+Add `--assembly path/to/Game.dll` (repeatable) to load compiled game code, as the server does for a project.
+
 ## How it works
 
 `server/` is a .NET language server. It compiles against the `Facepunch.Breen` package but ships

@@ -10,10 +10,12 @@ internal static class Program
 	{
 		string? managed = null;
 		string? probe = null;
+		var assemblies = new List<string>();
 		for ( var i = 0; i < args.Length; i++ )
 		{
 			if ( args[i] == "--managed" && i + 1 < args.Length ) managed = args[++i];
 			else if ( args[i] == "--probe" && i + 1 < args.Length ) probe = args[++i];
+			else if ( args[i] == "--assembly" && i + 1 < args.Length ) assemblies.Add( Path.GetFullPath( args[++i] ) );
 		}
 
 		if ( managed is null || !File.Exists( Path.Combine( managed, "Breen.dll" ) ) || !File.Exists( Path.Combine( managed, "Sandbox.Engine.dll" ) ) )
@@ -25,13 +27,13 @@ internal static class Program
 		// Breen, Roslyn and the engine assemblies all come from the s&box install. This must be
 		// registered before any method that mentions those types is JIT compiled.
 		AssemblyResolver.Install( Path.GetFullPath( managed ) );
-		return Run( Path.GetFullPath( managed ), probe );
+		return Run( Path.GetFullPath( managed ), probe, assemblies );
 	}
 
 	[MethodImpl( MethodImplOptions.NoInlining )]
-	private static int Run( string managed, string? probe )
+	private static int Run( string managed, string? probe, List<string> assemblies )
 	{
-		if ( probe is not null ) return Probe.Run( managed, probe );
+		if ( probe is not null ) return Probe.Run( managed, probe, assemblies );
 
 		// The protocol owns stdout. Engine code that logs to the console must not corrupt it.
 		var output = Console.OpenStandardOutput();

@@ -106,7 +106,7 @@ internal sealed class EngineHost
 		}
 
 		var resolverType = engine.GetType( "Sandbox.TypeLibraryScriptResolver", true )!;
-		_resolver = (IResolver)Activator.CreateInstance( resolverType, Any, null, [library], null )!;
+		_resolver = EditorSafeResolver.Wrap( (IResolver)Activator.CreateInstance( resolverType, Any, null, [library], null )! );
 
 		// Mirrors the engine's ScriptSystem constructor.
 		var listedEnums = StaticPredicate<Type>( engine, "Sandbox.ScriptFrameworkApi", "RequiresListedEnumFields" );
@@ -309,5 +309,17 @@ internal sealed class EngineHost
 	{
 		var document = filePath is null ? ScriptDocument.Parse( source ) : ScriptDocument.Parse( source, filePath );
 		return _module.AnalyzeEditor( document, null );
+	}
+
+	/// <summary>
+	/// <see cref="Analyze"/>, with the short type names the editor pass found ambiguous (see
+	/// <see cref="EditorSafeResolver"/>) and the engine's message for each.
+	/// </summary>
+	public (EditorAnalysis Analysis, Dictionary<string, string> Ambiguities) AnalyzeWithAmbiguities( string source, string? filePath = null )
+	{
+		var safe = _resolver as EditorSafeResolver;
+		safe?.TakeAmbiguities();
+		var analysis = Analyze( source, filePath );
+		return (analysis, safe?.TakeAmbiguities() ?? new( StringComparer.Ordinal ));
 	}
 }

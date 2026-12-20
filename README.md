@@ -32,11 +32,14 @@ would produce, restricted to the API that scripts are actually allowed to use.
 
 ## Installing
 
-1. Download `sbox-csx-<version>.vsix` from the [latest release](https://github.com/MrBrax/vscode-csx/releases/latest).
+1. Download `sbox-csx-<version>-sbox-<s&box version>.vsix` from the
+   [latest release](https://github.com/MrBrax/vscode-csx/releases/latest). Each release names the s&box
+   version it was built and tested for, such as `sbox-csx-0.1.1-sbox-26.12.18.vsix`.
 2. In VS Code, open the Extensions view, choose **…** › **Install from VSIX...** and pick the file.
-   Or from a terminal: `code --install-extension sbox-csx-<version>.vsix`.
+   Or from a terminal: `code --install-extension sbox-csx-0.1.1-sbox-26.12.18.vsix`.
 
-VS Code does not update extensions installed this way: install a newer `.vsix` the same way to update.
+VS Code does not update extensions installed this way. After an s&box update, check for a release
+built for it and install it the same way.
 
 ## Finding s&box
 

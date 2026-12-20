@@ -6,6 +6,14 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    # For the release: what the package was built and tested against.
+    outputs:
+      sbox_tag:
+        value: ${{ jobs.resolve.outputs.tag }}
+      breen:
+        value: ${{ jobs.resolve.outputs.breen }}
+      roslyn:
+        value: ${{ jobs.resolve.outputs.roslyn }}
   # Daily: hear about a new s&box release, or an upcoming change on master, before users do.
   schedule:
     - cron: '17 6 * * *'

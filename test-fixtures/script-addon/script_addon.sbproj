@@ -1,0 +1,10 @@
+{
+  "Title": "Script-only addon",
+  "Type": "addon",
+  "Org": "fixtures",
+  "Ident": "script_addon",
+  "Schema": 1,
+  "Metadata": {
+    "ParentPackage": "fixtures.parent_game"
+  }
+}

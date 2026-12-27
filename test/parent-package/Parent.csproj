@@ -1,0 +1,16 @@
+<!--
+  Stands in for the published game that test-fixtures/script-addon extends. test/lsp-smoke.mjs builds it and
+  puts it where the engine keeps downloaded packages. It lives outside the fixture workspace so the server
+  cannot find it any other way.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <AssemblyName>package.fixtures.parent_game</AssemblyName>
+    <OutputPath>bin/</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+</Project>

@@ -216,6 +216,31 @@ try {
 	console.log('cross-file hover:', JSON.stringify(cross?.contents.value));
 	assert.match(cross.contents.value, /Speed/);
 
+	// A class deriving from one in another file (issue 7), opened before its base exists.
+	const pillText = (name) => `public class ${name} : Component\n{\n\t[Property] public float Strength { get; set; } = 1f;\n\tprotected int uses;\n\tpublic virtual void Use() { uses++; }\n}\n`;
+	const derived = open('scientist-pill.csx', 'public class ScientistPill : Pill\n{\n\tpublic override void Use()\n\t{\n\t\tbase.Use();\n\t\tthis.uses++;\n\t\tthis.Stren|gth = 2f;\n\t}\n}\n');
+	await diagnosticsFor(derived.uri, (list) => list.some((entry) => entry.severity === 1), 'an error for a missing base class');
+	let pill = open('pill.csx', pillText('Pill'));
+	await diagnosticsFor(derived.uri, (list) => list.length === 0, 'a class derived from another file\'s class to be clean');
+	assert.deepEqual(diagnostics.get(pill.uri) ?? [], [], 'the base class is clean');
+	const inherited = await request('textDocument/hover', derived);
+	console.log('inherited script member hover:', JSON.stringify(inherited?.contents.value ?? null));
+	assert.match(inherited.contents.value, /float Strength/);
+	// Changing, renaming and restoring the base is followed: no stale copy of it stays in the catalog.
+	pill = open('pill.csx', pillText('Pill').replace('Strength', 'Potency'), 2);
+	await diagnosticsFor(derived.uri, (list) => list.some((entry) => entry.severity === 1), 'an error for a renamed base member');
+	pill = open('pill.csx', pillText('Pill'), 3);
+	await diagnosticsFor(derived.uri, (list) => list.length === 0, 'the restored base member to resolve');
+	pill = open('pill.csx', pillText('Tablet'), 4);
+	await diagnosticsFor(derived.uri, (list) => list.some((entry) => entry.severity === 1), 'an error for a renamed base class');
+	pill = open('pill.csx', pillText('Pill'), 5);
+	await diagnosticsFor(derived.uri, (list) => list.length === 0, 'the restored base class to resolve');
+	const typed = open('pill-user.csx', 'var pill = new Scientist|');
+	const pillTypes = (await request('textDocument/completion', typed)).items.filter((item) => item.label === 'ScientistPill');
+	console.log('script type completion:', JSON.stringify(pillTypes.map((item) => item.detail)));
+	assert.equal(pillTypes.length, 1, 'a script type is suggested once');
+	assert.doesNotMatch(pillTypes[0].detail, /overload/, 'a script type is not counted twice');
+	for (const { uri } of [typed, derived, pill]) notify('textDocument/didClose', { textDocument: { uri } });
 	notify('textDocument/didClose', { textDocument: { uri: other } });
 	notify('textDocument/didClose', { textDocument: { uri: doc.uri } });
 	await request('shutdown', null);

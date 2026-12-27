@@ -16,7 +16,9 @@ internal sealed class EngineHost
 	private readonly ScriptSystemOptions _options;
 	private ScriptSystem _runtime;
 	private ScriptModule _module;
-	private int _moduleCounter;
+	private readonly Action<Assembly> _registerScripts;
+	private readonly Action<Assembly> _unregisterScripts;
+	private Assembly? _scripts;
 
 	/// <summary>Problems met while building the catalog. The server still runs with whatever loaded.</summary>
 	public List<string> Warnings { get; } = [];
@@ -57,6 +59,10 @@ internal sealed class EngineHost
 		var library = constructor.Invoke( constructor.GetParameters().Select( parameter => parameter.DefaultValue ).ToArray() );
 		var addAssembly = libraryType.GetMethod( "AddAssembly", Any, [typeof( Assembly ), typeof( bool )] )
 			?? throw new MissingMethodException( "TypeLibrary.AddAssembly" );
+		var removeAssembly = libraryType.GetMethod( "RemoveAssembly", Any, [typeof( Assembly )] )
+			?? throw new MissingMethodException( "TypeLibrary.RemoveAssembly" );
+		_registerScripts = assembly => addAssembly.Invoke( library, [assembly, true] );
+		_unregisterScripts = assembly => removeAssembly.Invoke( library, [assembly] );
 
 		try
 		{
@@ -155,10 +161,30 @@ internal sealed class EngineHost
 	{
 		var runtime = new ScriptSystem( _options );
 		runtime.SetStore( "global", new ScriptStore() );
-		// Each module gets its own adapter assembly so retired generations never collide.
-		var module = new ScriptModule( runtime, adapterAssemblyName: $"SboxCsx.Scripts.{_moduleCounter++}" );
+		// Mirrors the engine's ScriptSystem.CreateModule: published types join the type catalog, which is what
+		// approves the constructors and members that scripts in other files derive from and use.
+		ScriptModule module = null!;
+		module = new ScriptModule( runtime, assemblyOptions: new ScriptAssemblyOptions
+		{
+			Name = "Sandbox.Game.Scripts",
+			ReuseUnchangedAssembly = true,
+			AssemblyChanged = ( _, incoming ) =>
+			{
+				UnregisterScripts();
+				if ( incoming is not null ) _registerScripts( _scripts = incoming );
+				module.InvalidateAssemblyBindings();
+			}
+		} );
 		module.SetStartupStore( "local", new ScriptStore() );
 		return (runtime, module);
+	}
+
+	/// <summary>Takes the published script types back out of the type catalog.</summary>
+	private void UnregisterScripts()
+	{
+		if ( _scripts is null ) return;
+		_unregisterScripts( _scripts );
+		_scripts = null;
 	}
 
 	private readonly Dictionary<string, string> _published = new( StringComparer.Ordinal );
@@ -177,6 +203,7 @@ internal sealed class EngineHost
 		foreach ( var (path, source) in files.OrderBy( pair => pair.Key, StringComparer.Ordinal ) )
 		{
 			if ( !_published.TryGetValue( path, out var previous ) || previous != source ) changes.Add( (path, source) );
+			else Failures.Remove( path ); // A rejected edit was undone.
 		}
 		foreach ( var path in _published.Keys.Where( path => !files.ContainsKey( path ) ).ToArray() )
 		{
@@ -190,13 +217,13 @@ internal sealed class EngineHost
 		if ( changes.Count == 0 ) return false;
 
 		// One batch lets files depend on each other in any order.
-		if ( TryApply( changes, out _ ) )
+		if ( TryApply( changes, out var error ) )
 		{
 			foreach ( var (path, _) in changes ) Failures.Remove( path );
 			return true;
 		}
 
-		if ( _module.IsFaulted )
+		if ( NeedsRebuild( error ) )
 		{
 			Rebuild( files );
 			return true;
@@ -211,20 +238,20 @@ internal sealed class EngineHost
 			progress = false;
 			foreach ( var change in pending.ToArray() )
 			{
-				if ( TryApply( [change], out var reason ) )
+				if ( TryApply( [change], out error ) )
 				{
 					pending.Remove( change );
 					Failures.Remove( change.Path );
 					progress = published = true;
 				}
-				else if ( _module.IsFaulted )
+				else if ( NeedsRebuild( error ) )
 				{
 					Rebuild( files );
 					return true;
 				}
 				else if ( change.Source is not null )
 				{
-					Failures[change.Path] = reason;
+					Failures[change.Path] = error!.Message;
 				}
 			}
 		}
@@ -232,7 +259,14 @@ internal sealed class EngineHost
 		return published;
 	}
 
-	private bool TryApply( IReadOnlyList<(string Path, string? Source)> changes, out string reason )
+	/// <summary>
+	/// Whether the module cannot take an update that a fresh one can. To protect live instances, Breen refuses
+	/// to remove, rename or reshape a type that another published type is built on. There are no instances
+	/// here, and the files that still use the old type should show errors.
+	/// </summary>
+	private bool NeedsRebuild( Exception? error ) => _module.IsFaulted || error is ScriptException { Code: "SCR_DEPENDENCY" };
+
+	private bool TryApply( IReadOnlyList<(string Path, string? Source)> changes, out Exception? error )
 	{
 		try
 		{
@@ -244,8 +278,15 @@ internal sealed class EngineHost
 		}
 		catch ( Exception e ) when ( e is not OutOfMemoryException )
 		{
-			reason = Unwrap( e ).Message;
+			error = Unwrap( e );
 			return false;
+		}
+
+		// Removing the last declaration leaves no assembly, and no callback to say so.
+		if ( _module.Assembly is null && _scripts is not null )
+		{
+			UnregisterScripts();
+			_runtime.InvalidateBindings();
 		}
 
 		foreach ( var (path, source) in changes )
@@ -253,15 +294,17 @@ internal sealed class EngineHost
 			if ( source is null ) _published.Remove( path );
 			else _published[path] = source;
 		}
-		reason = "";
+		error = null;
 		return true;
 	}
 
-	/// <summary>Starts over with a fresh module, for when the current one can no longer accept updates.</summary>
+	/// <summary>Starts over with a fresh module, for when the current one cannot accept the files as they are.</summary>
 	private void Rebuild( IReadOnlyDictionary<string, string> files )
 	{
 		try { _module.Dispose(); } catch { /* being discarded anyway */ }
+		UnregisterScripts();
 		(_runtime, _module) = CreateModule();
+		var lastGood = new Dictionary<string, string>( _published, StringComparer.Ordinal );
 		_published.Clear();
 		Failures.Clear();
 
@@ -273,7 +316,7 @@ internal sealed class EngineHost
 			progress = false;
 			foreach ( var change in pending.ToArray() )
 			{
-				if ( TryApply( [change], out var reason ) )
+				if ( TryApply( [change], out var error ) )
 				{
 					pending.Remove( change );
 					Failures.Remove( change.Item1 );
@@ -281,10 +324,17 @@ internal sealed class EngineHost
 				}
 				else
 				{
-					Failures[change.Item1] = reason;
+					Failures[change.Item1] = error!.Message;
 					if ( _module.IsFaulted ) break;
 				}
 			}
+		}
+
+		// A file that is broken right now keeps its last good version, as it does in Sync.
+		foreach ( var (path, _) in pending )
+		{
+			if ( _module.IsFaulted ) break;
+			if ( lastGood.TryGetValue( path, out var source ) ) TryApply( [(path, source)], out _ );
 		}
 	}
 

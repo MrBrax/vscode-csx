@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Breen;
@@ -301,6 +302,10 @@ internal sealed partial class LanguageServer
 		}
 
 		Log( $"Script environment ready in {watch.ElapsedMilliseconds} ms (Breen {_host.BreenVersion}, engine at {_managed})." );
+		foreach ( var ident in _missingParents )
+		{
+			Log( $"The compiled code of the parent package {ident} was not found, so its types are unknown. Open the addon in the s&box editor once to download it, then restart the language server. If the parent is a local project, open or build it, or give the addon a Code folder so the editor writes the parent's code to .sbox/bin.", 2 );
+		}
 		Log( assemblies.Count == 0
 			? "No compiled game code was found. Types from the base addon and the project's C# code will be unknown."
 			: $"Compiled game code: {string.Join( ", ", assemblies )}" );
@@ -391,9 +396,74 @@ internal sealed partial class LanguageServer
 	[GeneratedRegex( @"<OutputPath>([^<]+)</OutputPath>", RegexOptions.IgnoreCase )]
 	private static partial Regex OutputPathElement();
 
+	private readonly List<string> _missingParents = [];
+
+	private static readonly EnumerationOptions AnyCase = new() { MatchCasing = MatchCasing.CaseInsensitive };
+
+	/// <summary>
+	/// The package an addon extends, as "org.name", or null. The editor loads it for these project types only.
+	/// </summary>
+	private static string? ParentPackage( string project )
+	{
+		if ( ReadFile( project ) is not { } text ) return null;
+		try
+		{
+			var config = JsonNode.Parse( text, new JsonNodeOptions { PropertyNameCaseInsensitive = true },
+				new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip } );
+			if ( config?["Type"]?.GetValue<string>()?.ToLowerInvariant() is not ("addon" or "mount") ) return null;
+			// A version can follow the name: org.name#1234.
+			var ident = config["Metadata"]?["ParentPackage"]?.GetValue<string>()?.Split( '#' )[0].Trim();
+			return ident?.Split( '.' ) is [{ Length: > 0 }, { Length: > 0 }] ? ident : null;
+		}
+		catch ( Exception e ) when ( e is JsonException or InvalidOperationException )
+		{
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// The newest compiled code of a published package in the engine's download cache. The engine stores it as
+	/// download/assets/[_bin/]package_org_name.[crc].dll (AssetDownloadCache.CreateCacheFilename).
+	/// </summary>
+	private string? FindDownloadedPackage( string ident )
+	{
+		var assembly = $"package.{ident}";
+		var pattern = $"{NotAlphanumeric().Replace( assembly, "_" )}.*.dll";
+		var cache = Path.GetFullPath( Path.Combine( _managed, "..", "..", "download", "assets" ) );
+		try
+		{
+			return new[] { Path.Combine( cache, "_bin" ), cache }
+				.Where( Directory.Exists )
+				.SelectMany( folder => Directory.EnumerateFiles( folder, pattern, AnyCase ) )
+				.OrderByDescending( File.GetLastWriteTimeUtc )
+				.FirstOrDefault( path => assembly.Equals( AssemblyNameOf( path ), StringComparison.OrdinalIgnoreCase ) );
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+		{
+			return null;
+		}
+	}
+
+	/// <summary>The name inside an assembly file, or null when it is not a readable assembly.</summary>
+	private static string? AssemblyNameOf( string path )
+	{
+		try
+		{
+			return System.Reflection.AssemblyName.GetAssemblyName( path ).Name;
+		}
+		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or BadImageFormatException )
+		{
+			return null;
+		}
+	}
+
+	[GeneratedRegex( "[^a-zA-Z0-9]" )]
+	private static partial Regex NotAlphanumeric();
+
 	private List<string> FindCachedAssemblies()
 	{
 		var folders = new List<string>();
+		var projects = new List<string>();
 		var baseAddon = Path.GetFullPath( Path.Combine( _managed, "..", "..", "addons", "base", ".sbox", "bin" ) );
 		if ( Directory.Exists( baseAddon ) ) folders.Add( baseAddon );
 
@@ -402,16 +472,17 @@ internal sealed partial class LanguageServer
 			// The workspace may be a folder inside the project, such as Assets.
 			for ( var parent = new DirectoryInfo( folder ); parent is not null; parent = parent.Parent )
 			{
-				if ( Directory.Exists( Path.Combine( parent.FullName, ".sbox", "bin" ) ) )
-				{
-					folders.Add( Path.Combine( parent.FullName, ".sbox", "bin" ) );
-					break;
-				}
+				var bin = Path.Combine( parent.FullName, ".sbox", "bin" );
+				var enclosing = FindFiles( parent.FullName, "*.sbproj", 0 ).ToArray();
+				if ( Directory.Exists( bin ) ) folders.Add( bin );
+				projects.AddRange( enclosing );
+				if ( enclosing.Length > 0 || Directory.Exists( bin ) ) break;
 			}
 
 			// Or it may contain several projects and their libraries.
 			foreach ( var project in FindFiles( folder, "*.sbproj", 5 ) )
 			{
+				projects.Add( project );
 				var bin = Path.Combine( Path.GetDirectoryName( project )!, ".sbox", "bin" );
 				if ( Directory.Exists( bin ) ) folders.Add( bin );
 			}
@@ -428,6 +499,15 @@ internal sealed partial class LanguageServer
 				if ( name.EndsWith( ".editor", StringComparison.OrdinalIgnoreCase ) || name.Contains( ".editor.", StringComparison.OrdinalIgnoreCase ) ) continue;
 				if ( names.Add( name ) ) result.Add( path );
 			}
+		}
+
+		// The editor only writes the parent package's code to .sbox/bin for an addon with a Code folder.
+		// Script-only addons get it from where the engine downloaded it.
+		foreach ( var ident in projects.Distinct( PathComparer ).Select( ParentPackage ).OfType<string>().Distinct( StringComparer.OrdinalIgnoreCase ) )
+		{
+			if ( !names.Add( $"package.{ident}" ) ) continue;
+			if ( FindDownloadedPackage( ident ) is { } downloaded ) result.Add( downloaded );
+			else _missingParents.Add( ident );
 		}
 		return result;
 	}

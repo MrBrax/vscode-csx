@@ -1,7 +1,8 @@
 // End-to-end smoke test: drives the language server over stdio the way VS Code does.
 // Usage: node test/lsp-smoke.mjs <s&box managed dir>   (or set SBOX_MANAGED)
 import { spawn, spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, copyFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import assert from 'node:assert/strict';
@@ -15,14 +16,34 @@ if (!managed) {
 
 const dll = [join(root, 'server-bin', 'SboxCsx.LanguageServer.dll'), join(root, 'server', 'bin', 'Debug', 'net11.0', 'SboxCsx.LanguageServer.dll')]
 	.find((path) => { try { readFileSync(path); return true; } catch { return false; } });
-// The fixture workspace's compiled game code, which the server loads like a project's own.
-const fixtureBuild = spawnSync('dotnet', ['build', join(root, 'test-fixtures', 'Code', 'Fixtures.Game.csproj'), '--nologo', '-v', 'q'], { stdio: 'inherit' });
-if (fixtureBuild.status !== 0) {
-	console.error('Could not build test-fixtures/Code.');
-	process.exit(2);
+// The fixture workspace's compiled game code, which the server loads like a project's own, and the
+// published game that the script-only addon in it extends.
+for (const project of [join('test-fixtures', 'Code', 'Fixtures.Game.csproj'), join('test', 'parent-package', 'Parent.csproj')]) {
+	if (spawnSync('dotnet', ['build', join(root, project), '--nologo', '-v', 'q'], { stdio: 'inherit' }).status !== 0) {
+		console.error(`Could not build ${project}.`);
+		process.exit(2);
+	}
 }
 
-const server = spawn('dotnet', [dll, '--managed', managed], { stdio: ['pipe', 'pipe', 'inherit'] });
+// A stand-in install that links to the real engine, so the test can have its own download cache.
+const install = mkdtempSync(join(tmpdir(), 'sbox-csx-install-'));
+const links = [];
+const link = (target, path) => { mkdirSync(dirname(path), { recursive: true }); symlinkSync(target, path, 'junction'); links.push(path); };
+link(resolve(managed), join(install, 'bin', 'managed'));
+const addons = resolve(managed, '..', '..', 'addons');
+if (existsSync(addons)) link(addons, join(install, 'addons'));
+const downloads = join(install, 'download', 'assets', '_bin');
+mkdirSync(downloads, { recursive: true });
+copyFileSync(join(root, 'test', 'parent-package', 'bin', 'package.fixtures.parent_game.dll'), join(downloads, 'package_fixtures_parent_game.1a2b3c.dll'));
+// A newer but damaged download must not hide the good one.
+writeFileSync(join(downloads, 'package_fixtures_parent_game.4d5e6f.dll'), 'not an assembly');
+process.on('exit', () => {
+	// Take the links out first: a recursive delete must never get the chance to follow one into the real install.
+	for (const path of links) unlinkSync(path);
+	if (!links.some((path) => existsSync(path))) rmSync(install, { recursive: true, force: true });
+});
+
+const server = spawn('dotnet', [dll, '--managed', join(install, 'bin', 'managed')], { stdio: ['pipe', 'pipe', 'inherit'] });
 
 let buffer = Buffer.alloc(0);
 const pending = new Map();
@@ -90,6 +111,15 @@ try {
 	const init = await request('initialize', { processId: process.pid, rootUri: workspace, workspaceFolders: [{ uri: workspace, name: 'fixtures' }], capabilities: {} });
 	assert.ok(init.capabilities.completionProvider, 'completion capability');
 	notify('initialized', {});
+
+	// A script-only addon sees its parent package's types, though the editor wrote no .sbox/bin for it (issue 6).
+	const laser = open(join('..', 'script-addon', 'Assets', 'laser.csx'), 'public class Laser : ParentWeapon\n{\n\tpublic override void Fire() { this.Am|mo -= 1; }\n}\n');
+	const parentHover = await request('textDocument/hover', laser);
+	console.log('parent package hover:', JSON.stringify(parentHover?.contents.value ?? null));
+	assert.match(parentHover?.contents.value ?? '', /int Ammo/);
+	await new Promise((wake) => setTimeout(wake, 1000));
+	assert.deepEqual(diagnostics.get(laser.uri) ?? [], [], 'a class derived from the parent package is clean');
+	notify('textDocument/didClose', { textDocument: { uri: laser.uri } });
 
 	// Member completion on an engine type, inside a component declared in a script.
 	let doc = open('scratch.csx', 'public class Scratch : Component\n{\n\tprotected override void OnUpdate()\n\t{\n\t\tvar p = WorldPosition;\n\t\tp.Nor|\n\t}\n}\n');

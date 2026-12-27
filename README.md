@@ -59,6 +59,10 @@ item (the `{}` in the status bar while a `.csx` file is focused) shows which eng
 Scripts can use and derive from compiled game code. The server loads it from disk when it starts:
 
 - the base addon and package dependencies, from the `.sbox/bin` folders the editor caches them in;
+- for an addon, its parent package: from `.sbox/bin` when the addon has a `Code` folder, otherwise from
+  the newest copy s&box has downloaded. Open the addon in the editor once to download it, and restart the
+  language server to pick up a newer version. A parent that only exists as a local project is not in the
+  download cache; the **s&box csx** output channel says when a parent's code was not found;
 - your project's own code, from the output of its generated `.csproj`. That file only exists after
   the project has been built outside the editor (`dotnet build`, or a build in your IDE). If it is
   missing, the **s&box csx** output channel says which file it was looking for.
